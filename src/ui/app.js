@@ -102,7 +102,9 @@ function mailsPanel() {
   const body = !state.connected.mail ? connect('El correo no está conectado.')
     : items.length ? [el('ul', {}, items), state.mails.length > 8 && el('p', { className: 'sub' }, `Y ${state.mails.length - 8} más en tu correo.`)]
       : state.errors.mail ? [] : [empty('No hay correos sin leer.')];
-  return card('Correos sin leer', state.connected.mail && String(state.mails.length), state.errors.mail, body);
+  const box = card('Correos sin leer', state.connected.mail && String(state.mails.length), state.errors.mail, body);
+  box.id = 'mails';
+  return box;
 }
 
 function clients() {
@@ -117,7 +119,7 @@ async function complete(task, box) {
   if (res.error && box.isConnected) { box.checked = false; box.disabled = false; }
   render();
 }
-const noPending = () => empty(state.canAdd && !state.demo ? 'No hay tareas apuntadas. Las de MN Program todavía no están conectadas.' : 'No hay tareas pendientes.');
+const noPending = () => empty(state.canAdd && !state.demo ? state.settings.mn ? 'No hay tareas pendientes.' : 'No hay tareas apuntadas. Las de MN Program se añaden en Ajustes.' : 'No hay tareas pendientes.');
 const noTasks = () => empty('MN Program todavía no está conectado.');
 
 function clientsPanel() {
@@ -132,15 +134,14 @@ function clientsPanel() {
 
 const workerOf = (t) => t.worker || 'Sin asignar';
 function workerNames() {
-  const mine = state.settings.name;
-  return [...new Set(state.tasks.map(workerOf))].sort((a, b) => (b === mine) - (a === mine) || byName(a, b));
+  return [...new Set(state.tasks.map(workerOf))].sort((a, b) => isMe(b) - isMe(a) || byName(a, b));
 }
 function taskList(tasks, second) {
   return el('ul', {}, tasks.sort(byDue).map((t) => el('li', { className: t.canComplete ? 'task' : '' },
     t.canComplete && el('input', { type: 'checkbox', title: 'Marcar como hecha', 'aria-label': `Marcar como hecha: ${t.title}`, onchange: (e) => complete(t, e.target) }),
     el('div', {},
       t.url || state.demo ? el('button', { className: 'open', title: state.office ? 'Ver la tarea' : 'Abrir en Google Calendar', onclick: () => (state.office ? taskDialog(t) : openItem(t)) }, t.title) : el('div', {}, t.title),
-      el('div', { className: 'sub' }, second(t) && `${second(t)}. `, due(t.due))))));
+      el('div', { className: 'sub' }, second(t) && `${second(t)}. `, due(t.due), t.source && `. De ${t.source}`)))));
 }
 function workerColumns(tasks) {
   return el('div', { className: 'cols' }, workerNames().map((w) => [w, tasks.filter((t) => workerOf(t) === w)])
@@ -183,7 +184,7 @@ function addDialog(kind, preset = {}) {
   el('h2', {}, 'Añadir al calendario'),
   el('div', { className: 'kinds', role: 'radiogroup', 'aria-label': 'Qué quieres apuntar' }, radio('event', 'Cita'), radio('task', 'Tarea')),
   field('Qué hay que apuntar', 'title', { required: true, maxLength: 300, value: preset.title || '' }),
-  field('Día', 'date', { type: 'date', value: today, required: true }),
+  field('Día', 'date', { type: 'date', value: preset.date || today, required: true }),
   forEvent, forTask,
   state.calendars.length > 1 && el('label', {}, 'Calendario', el('select', { name: 'calendar' }, state.calendars.map((c) => el('option', { value: c.href }, c.name)))),
   options('workers', state.office?.workers || state.tasks.map((t) => t.worker)), options('clients', state.office?.clients.map((c) => c.name) || state.tasks.map((t) => t.client)),
@@ -202,25 +203,49 @@ function addDialog(kind, preset = {}) {
   form.elements.title.focus();
 }
 
+// ---------- Saludo ----------
+let viewAs = ''; // en la oficina de ejemplo se puede mirar como cada trabajador
+const fold = (v) => v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+/** "Luis" también es "Luis García", que es como puede venir de MN Program. */
+function isMe(name) {
+  const mine = fold(state.office ? viewAs || state.settings.name || state.office.workers[0] : state.settings.name);
+  return !!mine && (fold(name) === mine || fold(name).startsWith(`${mine} `));
+}
+function hello() {
+  const name = state.office ? me() : state.settings.name;
+  const meetings = state.events.filter((e) => dayDiff(e.start) <= 0 && new Date(e.end) > new Date());
+  const mine = state.tasks.filter((t) => isMe(workerOf(t)));
+  const tasks = mine.length ? mine : state.office ? [] : state.tasks; // sin tareas a su nombre, las de la oficina
+  const late = tasks.filter(isLate).length, today = tasks.filter((t) => t.due && dayDiff(t.due) === 0).length;
+  const block = (number, label, detail, onclick) => el('button', { onclick }, el('strong', {}, String(number)), el('span', {}, label), el('small', {}, detail));
+  const next = meetings.find((e) => !e.allDay && new Date(e.start) > new Date()) || meetings[0];
+  const date = cap(new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' }));
+  return el('section', { className: 'hello' },
+    el('div', { className: 'title' }, el('div', {}, el('h1', {}, name ? `Hola, ${name}` : 'Hola'), el('p', {}, `${date}. Esto es lo que tienes pendiente:`)),
+      state.office && el('label', { className: 'as' }, 'Ver como', el('select', { onchange: (e) => { viewAs = e.target.value; render(); } }, state.office.workers.map((w) => el('option', { value: w, selected: w === name }, w)))),
+      state.canAdd && el('button', { className: 'primary', onclick: () => addDialog('event') }, 'Añadir cita o tarea')),
+    !name && nameForm(),
+    el('div', { className: 'blocks' },
+      state.connected.mail && block(state.mails.length, state.mails.length === 1 ? 'correo sin leer' : 'correos sin leer', state.mails[0] ? `Último: ${state.mails[0].from}` : 'Todo leído', () => $('#mails').scrollIntoView({ behavior: 'smooth', block: 'center' })),
+      state.connected.tasks && block(tasks.length, `${tasks.length === 1 ? 'tarea pendiente' : 'tareas pendientes'}${mine.length || state.office ? '' : ' en la oficina'}`,
+        [late && count(late, 'atrasada', 'atrasadas'), today && `${today} para hoy`].filter(Boolean).join(', ') || 'Nada urgente', () => { worker = mine.length ? workerOf(mine[0]) : ''; search = ''; go('tareas'); }),
+      state.connected.calendar && block(meetings.length, meetings.length === 1 ? 'cita por delante hoy' : 'citas por delante hoy', next ? `${next.allDay ? '' : `${hour(next.start)} `}${next.title}` : 'Nada más por hoy', () => { weekOffset = 0; go('agenda'); })));
+}
+function nameForm() {
+  const field = el('input', { id: 'my-name', placeholder: '¿Cómo te llamas?', 'aria-label': '¿Cómo te llamas?', maxLength: 60, required: true });
+  return el('form', { className: 'ask', onsubmit: (e) => { e.preventDefault(); field.blur(); panelApi.setName(field.value); } }, field, el('button', { className: 'primary' }, 'Guardar'),
+    el('span', {}, 'Escríbelo como sale en las tareas, para contar las tuyas.'));
+}
+
 // ---------- Pantallas ----------
 const views = {
   hoy() {
-    const h = new Date().getHours();
-    const hi = h < 6 || h >= 21 ? 'Buenas noches' : h < 14 ? 'Buenos días' : 'Buenas tardes';
-    const today = state.events.filter((e) => dayDiff(e.start) <= 0 && new Date(e.end) > new Date()).length;
-    const late = state.tasks.filter(isLate).length;
-    const facts = [
-      state.connected.calendar && count(today, 'cita por delante hoy', 'citas por delante hoy'),
-      state.connected.mail && count(state.mails.length, 'correo sin leer', 'correos sin leer'),
-      state.connected.tasks && count(late, 'tarea atrasada', 'tareas atrasadas'),
-    ].filter(Boolean);
-    const date = cap(new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' }));
     return [
-      heading(state.settings.name ? `${hi}, ${state.settings.name}` : hi, 'event'),
-      el('p', { className: 'lead' }, `${date}. ${new Intl.ListFormat('es').format(facts)}.`),
+      hello(),
       el('div', { className: 'cols' }, eventsPanel(), mailsPanel(), state.office ? attentionPanel() : clientsPanel()),
       el('h2', { className: 'section' }, 'Tareas por trabajador'),
       state.errors.tasks && el('p', { className: 'error' }, state.errors.tasks),
+      state.errors.mn && el('p', { className: 'error' }, state.errors.mn),
       !state.connected.tasks ? noTasks() : state.tasks.length ? workerColumns(state.tasks) : noPending(),
     ];
   },
@@ -236,7 +261,8 @@ const views = {
     draw();
     return [
       heading('Tareas', 'task'),
-      el('p', { className: 'lead' }, state.connected.tasks ? `${count(state.tasks.length, 'pendiente', 'pendientes')}, ${count(state.tasks.filter(isLate).length, 'atrasada', 'atrasadas')}.` : ''),
+      el('p', { className: 'lead' }, state.connected.tasks ? `${count(state.tasks.length, 'pendiente', 'pendientes')}, ${count(state.tasks.filter(isLate).length, 'atrasada', 'atrasadas')}.${state.mnUpdated ? ` Las de MN Program son del listado del ${day(state.mnUpdated)} a las ${hour(state.mnUpdated)}.` : ''}` : ''),
+      state.errors.mn && el('p', { className: 'error' }, state.errors.mn),
       !state.connected.tasks ? noTasks() : el('div', {},
         el('div', { className: 'tools' },
           el('input', { type: 'search', id: 'search', placeholder: 'Buscar tarea o cliente', 'aria-label': 'Buscar tarea o cliente', value: search, oninput: (e) => { search = e.target.value; draw(); } }),
@@ -254,8 +280,38 @@ const views = {
         card(c.name, count(c.tasks.length, 'pendiente', 'pendientes'), null, taskList(c.tasks, workerOf)))),
     ];
   },
+  agenda() { return officeViews.agenda(); },
   ajustes() { return settingsForm(); },
 };
+
+function mnSettings() {
+  const box = el('fieldset');
+  const say = (res) => { if (res.error || res.message) toast(res.error || res.message, !!res.error); };
+  const act = (text, fn) => el('button', { type: 'button', className: 'small', onclick: fn }, text);
+  const choose = async () => {
+    const res = await panelApi.chooseMn();
+    if (res.error) return say(res);
+    if (res.canceled) return;
+    const pick = (label, field, optional) => el('label', {}, label, el('select', { 'data-field': field }, optional && el('option', { value: '' }, 'No sale en el listado'),
+      !optional && !res.map[field] && el('option', { value: '' }, 'Elige una columna'), res.headers.map((h) => el('option', { value: h, selected: h === res.map[field] }, h))));
+    draw(el('p', {}, `Comprueba qué columna de ${res.name} es cada cosa:`),
+      pick('Qué hay que hacer', 'title'), pick('Cliente', 'client', true), pick('Trabajador', 'worker', true), pick('Fecha', 'due', true), pick('Estado', 'status', true),
+      el('div', { className: 'actions' }, act('Traer las tareas', async () => {
+        const map = Object.fromEntries([...box.querySelectorAll('[data-field]')].map((s) => [s.dataset.field, s.value]));
+        const done = await panelApi.linkMn(map);
+        say(done);
+        if (!done.error) start(res.name);
+      })));
+  };
+  const draw = (...body) => box.replaceChildren(el('legend', {}, 'Tareas de MN Program'), ...body);
+  function start(name) {
+    draw(el('p', { className: 'hint' }, name ? `Las tareas salen del archivo ${name}. Para ponerlas al día, vuelve a exportar el listado desde MN con el mismo nombre y en la misma carpeta.` : 'Exporta desde MN Program el listado de tareas a Excel o CSV y elígelo aquí. El panel vuelve a leerlo cada 3 minutos.'),
+      el('p', { className: 'hint' }, 'Es una copia: lo que cambies en MN no llega hasta que exportes otra vez, y estas tareas se completan en MN.'),
+      el('div', { className: 'actions' }, act(name ? 'Elegir otro archivo' : 'Elegir el archivo', choose), name && act('Quitar', async () => { say(await panelApi.unlinkMn()); start(''); })));
+  }
+  start(state.settings.mn);
+  return box;
+}
 
 function settingsForm() {
   const s = state.settings;
@@ -301,6 +357,7 @@ function settingsForm() {
     only('cal:google', el('p', { className: 'hint' }, 'Usa la dirección y la contraseña de aplicación de arriba. Lo que apuntes aquí aparece en Google Calendar, y al revés.')),
     only('cal:ics', field('Enlace privado del calendario', 'url', { type: 'password', placeholder: s.calendar.hasSecret ? 'Guardado. Escribe solo para cambiarlo' : 'https://' }),
       el('p', { className: 'hint' }, 'En Google Calendar: Configuración, elige el calendario, "Dirección secreta en formato iCal".'))),
+  mnSettings(),
   el('div', { className: 'actions' }, submit, status),
   el('p', { className: 'hint' }, `Versión ${state.version}. Las versiones nuevas se instalan solas.`));
 
@@ -322,6 +379,7 @@ const PARENT = { cliente: 'clientes', expediente: 'expedientes' };
 function render() {
   for (const b of document.querySelectorAll('nav [data-view]')) b.toggleAttribute('aria-current', b.dataset.view === (PARENT[current] || current));
   for (const b of document.querySelectorAll('[data-office], #find, #clock')) b.hidden = !state?.office;
+  $('[data-agenda]').hidden = !state?.office && !state?.connected?.calendar;
   const ready = !!state?.updatedAt;
   $('#demo').hidden = !ready || !state.demo;
   $('#update').hidden = !state?.newVersion;
@@ -337,7 +395,7 @@ function render() {
 function update(next) {
   state = next;
   // No se redibuja lo que la persona está escribiendo.
-  const typing = current === 'ajustes' && view.querySelector('form') || document.activeElement?.id === 'search';
+  const typing = current === 'ajustes' && view.querySelector('form') || ['search', 'my-name'].includes(document.activeElement?.id);
   if (!typing) return render();
   $('#demo').hidden = !state.demo;
   $('#update').hidden = !state.newVersion;

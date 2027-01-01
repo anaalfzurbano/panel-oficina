@@ -15,7 +15,10 @@ function fakePanel(lib, version) {
   };
   window.panel = {
     state, refresh: push, onState: (fn) => listeners.push(fn),
-    openMail() {}, openItem() {}, appPassword() {}, update() {},
+    openMail() {}, openItem() {}, openCalendar() {},
+    async setName(name) { settings.name = name.trim(); await push(); return {}; },
+    chooseMn: async () => ({ error: 'El archivo de MN Program se elige en el programa instalado.' }),
+    appPassword() {}, update() {},
     async save(input) {
       settings.name = input.name.trim(); settings.autostart = input.autostart;
       await push();

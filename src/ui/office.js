@@ -5,7 +5,7 @@ let weekOffset = 0;
 let board = true;
 
 const office = () => state.office;
-const me = () => (office().workers.includes(state.settings.name) ? state.settings.name : office().workers[0]);
+const me = () => office().workers.find((w) => w === viewAs) || office().workers.find(isMe) || office().workers[0];
 const DONE = 'Hecha';
 const euros = (n) => n.toLocaleString('es-ES', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 });
 const day = (d) => new Date(d).toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: new Date(d).getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
@@ -192,18 +192,24 @@ const officeViews = {
     first.setDate(first.getDate() - ((first.getDay() + 6) % 7) + weekOffset * 7);
     const days = Array.from({ length: 7 }, (_, i) => new Date(first.getFullYear(), first.getMonth(), first.getDate() + i));
     const move = (n) => () => { weekOffset = n; render(); };
+    // Fuera de la oficina de ejemplo se guardan dos meses hacia cada lado.
+    const limit = (n) => !state.office && Math.abs(n) > 8;
+    const openTask = (t) => (state.office ? taskDialog(t) : t.url ? openItem(t) : go('tareas'));
     const same = (a, b) => startOfDay(a).getTime() === startOfDay(b).getTime();
     return [
-      title('Agenda', button('Semana anterior', move(weekOffset - 1)), button('Hoy', move(0)), button('Semana siguiente', move(weekOffset + 1)), main('Añadir cita', () => addDialog('event'))),
-      el('p', { className: 'lead' }, `Del ${day(days[0])} al ${day(days[6])}, con citas, tareas y fechas límite de expedientes.`),
+      title('Agenda', button('Semana anterior', move(weekOffset - 1), { disabled: limit(weekOffset - 1) }), button('Hoy', move(0)), button('Semana siguiente', move(weekOffset + 1), { disabled: limit(weekOffset + 1) }), state.canAdd && main('Añadir cita', () => addDialog('event'))),
+      el('p', { className: 'lead' }, `Del ${day(days[0])} al ${day(days[6])}.${state.canAdd ? ' Las citas son las de tu Google Calendar. ' : ''}`, state.canAdd && link('Abrir Google Calendar', () => (state.demo ? toast('En el programa, con tu cuenta conectada, se abrirá Google Calendar.') : panelApi.openCalendar()))),
+      state.errors.calendar && el('p', { className: 'error' }, state.errors.calendar),
       el('div', { className: 'scroll' }, el('div', { className: 'week' }, days.map((d) => {
-        const events = state.events.filter((e) => same(e.start, d));
+        const next = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
+        const events = (state.agenda || state.events).filter((e) => new Date(e.start) < next && (new Date(e.end) > d || same(e.start, d)));
         const tasks = state.tasks.filter((t) => t.due && same(t.due, d));
-        const cases = office().cases.filter((c) => c.deadline && c.phase !== 'Cerrado' && same(c.deadline, d));
+        const cases = (state.office?.cases || []).filter((c) => c.deadline && c.phase !== 'Cerrado' && same(c.deadline, d));
         return el('section', { className: same(d, new Date()) ? 'now' : '' }, el('h2', {}, cap(d.toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric' }))),
-          events.map((e) => el('button', { className: 'slot', onclick: () => openItem(e) }, el('strong', {}, e.allDay ? 'Todo el día' : hour(e.start)), ` ${e.title}`)),
-          tasks.map((t) => el('button', { className: 'slot light', onclick: () => taskDialog(t) }, el('strong', {}, 'Tarea'), ` ${t.title}`)),
-          cases.map((c) => el('button', { className: 'slot limit', onclick: () => openCase(c.id) }, el('strong', {}, 'Límite'), ` ${c.id}, ${c.title}`)));
+          events.map((e) => el('button', { className: 'slot', onclick: () => openItem(e) }, el('strong', {}, e.allDay ? 'Todo el día' : same(e.start, d) ? hour(e.start) : 'Sigue'), ` ${e.title}`)),
+          tasks.map((t) => el('button', { className: 'slot light', onclick: () => openTask(t) }, el('strong', {}, t.source || 'Tarea'), ` ${t.title}`)),
+          cases.map((c) => el('button', { className: 'slot limit', onclick: () => openCase(c.id) }, el('strong', {}, 'Límite'), ` ${c.id}, ${c.title}`)),
+          state.canAdd && el('button', { className: 'slot add', 'aria-label': `Añadir el ${day(d)}`, onclick: () => addDialog('event', { date: inputDay(d) }) }, 'Añadir'));
       }))),
     ];
   },

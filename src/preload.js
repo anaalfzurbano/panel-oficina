@@ -9,6 +9,11 @@ contextBridge.exposeInMainWorld('panel', {
   appPassword: () => ipcRenderer.invoke('app-password'),
   add: (entry) => ipcRenderer.invoke('add', entry),
   office: (action, payload) => ipcRenderer.invoke('office', { action, payload }),
+  openCalendar: () => ipcRenderer.invoke('open-calendar'),
+  setName: (name) => ipcRenderer.invoke('name', name),
+  chooseMn: () => ipcRenderer.invoke('mn-choose'),
+  linkMn: (map) => ipcRenderer.invoke('mn-link', map),
+  unlinkMn: () => ipcRenderer.invoke('mn-unlink'),
   complete: (id) => ipcRenderer.invoke('complete', id),
   onState: (fn) => ipcRenderer.on('state', (_e, s) => fn(s)),
 });
