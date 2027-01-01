@@ -38,6 +38,7 @@ async function fetchImap(mail, password) {
         out.push({
           id: `${box.uidValidity}-${msg.uid}`,
           from: from.name || from.address || 'Remitente desconocido',
+          address: (from.address || '').toLowerCase(),
           subject: msg.envelope.subject || '(Sin asunto)',
           date: new Date(msg.internalDate || msg.envelope.date).toISOString(),
           url: mail.type === 'gmail' ? gmailLink(mail.user, msg.threadId) : mail.web,

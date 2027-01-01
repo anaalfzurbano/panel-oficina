@@ -29,6 +29,18 @@ try {
   Start-Sleep 8
   if (Window) { throw 'La ventana ha vuelto a aparecer aunque estaba cerrada' }
   Write-Host 'OK: vuelve sin ventana, junto al reloj'
+  # Abrirlo otra vez enseña la ventana. El título solo cambia cuando la pantalla se ha dibujado.
+  Start-Process $exe
+  Wait-For 'la versión nueva dibuja su pantalla' 60 { (Window).MainWindowTitle -eq 'Panel de Oficina' }
+  # Un programa manipulado no debe arrancar.
+  Get-Process 'Panel de Oficina' -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep 2
+  $asar = Join-Path (Split-Path $exe) 'resources\app.asar'
+  $bytes = [IO.File]::ReadAllBytes($asar); $bytes[40] = $bytes[40] -bxor 1; [IO.File]::WriteAllBytes($asar, $bytes)
+  Start-Process $exe
+  Start-Sleep 8
+  if (Window) { throw 'El programa arranca aunque hayan cambiado sus archivos' }
+  Write-Host 'OK: no arranca si alguien cambia sus archivos'
 } finally {
   Stop-Process $server.Id -ErrorAction SilentlyContinue
 }

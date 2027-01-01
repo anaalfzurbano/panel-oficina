@@ -1,16 +1,18 @@
-const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, safeStorage, shell, nativeImage, dialog } = require('electron');
+const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, safeStorage, shell, nativeImage, dialog, protocol, session, powerMonitor } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { randomUUID } = require('crypto');
 const { newMails, dueReminders } = require('./model');
-const { splitEntries, readForm, toIcs, markDone } = require('./entries');
+const { splitEntries, readForm, toIcs, editTask } = require('./entries');
 const { calendarLink, prefilledLink, calendarIdFromIcs } = require('./links');
 const { createUpdates } = require('./updates');
 const { GoogleCalendar } = require('./sources/google');
 const { demo, act, view } = require('./sources/demo');
 const { fetchIcs } = require('./sources/ics');
 const { fetchImap } = require('./sources/imap');
-const { readMnFile, guess, toTasks } = require('./sources/mn');
+const { join } = require('./join');
+const { ORIGIN, isTrusted, canOpen, registerScheme, lockSession } = require('./security');
+const { readMnFile, guess, toRecords, KINDS } = require('./sources/mn');
 const { fetchOutlook, openOutlookMail } = require('./sources/outlook');
 
 const REFRESH_MS = 3 * 60 * 1000;
@@ -24,7 +26,7 @@ const DEFAULTS = {
   autostart: true,
   mail: { type: 'none', user: '', host: '', port: 993, web: '', secret: '' },
   calendar: { type: 'none', secret: '' },
-  mn: null, // { file, map }: listado de tareas exportado de MN Program
+  mn: {}, // por tipo de listado exportado de MN Program: { file, map }
 };
 
 let updates = null;
@@ -34,14 +36,14 @@ const remindedEvents = new Set();
 const live = new Set(); // avisos en pantalla; sin referencia se pierden sus clics
 let sources = new Map(); // id de tarea -> cita original, para poder cambiarla
 let example = null;
-let state = { demo: true, mails: [], events: [], agenda: [], tasks: [], calendars: [], errors: {}, connected: {}, updatedAt: null };
+let state = { demo: true, mails: [], events: [], agenda: [], tasks: [], done: [], mn: {}, calendars: [], errors: {}, connected: {}, updatedAt: null };
 
 // ---------- Ajustes ----------
 const settingsFile = () => path.join(app.getPath('userData'), 'ajustes.json');
 function loadSettings() {
   try {
     const s = JSON.parse(fs.readFileSync(settingsFile(), 'utf8'));
-    return { ...DEFAULTS, ...s, mail: { ...DEFAULTS.mail, ...s.mail }, calendar: { ...DEFAULTS.calendar, ...s.calendar } };
+    return { ...DEFAULTS, ...s, mail: { ...DEFAULTS.mail, ...s.mail }, calendar: { ...DEFAULTS.calendar, ...s.calendar }, mn: s.mn?.file ? { tasks: s.mn } : s.mn || {} };
   } catch { return structuredClone(DEFAULTS); }
 }
 function writeSettings() {
@@ -64,7 +66,7 @@ function publicSettings() {
     name: settings.name, autostart: settings.autostart,
     mail: { type: mail.type, user: mail.user, host: mail.host, port: mail.port, web: mail.web, hasSecret: !!mail.secret },
     calendar: { type: calendar.type, hasSecret: !!calendar.secret },
-    mn: settings.mn ? path.basename(settings.mn.file) : '',
+    mn: Object.fromEntries(Object.entries(settings.mn).map(([kind, link]) => [kind, path.basename(link.file)])),
   };
 }
 function applyAutostart() {
@@ -72,7 +74,7 @@ function applyAutostart() {
 }
 
 // ---------- Datos ----------
-const isDemo = () => settings.mail.type === 'none' && settings.calendar.type === 'none' && !settings.mn;
+const isDemo = () => settings.mail.type === 'none' && settings.calendar.type === 'none' && !Object.keys(settings.mn).length;
 
 const google = () => new GoogleCalendar(settings.mail.user, decrypt(settings.mail.secret));
 
@@ -91,16 +93,32 @@ async function readCalendar() {
   }
   for (const e of entries) e.url = e.calendarId ? calendarLink(e, e.calendarId, user) : '';
   sources = new Map(entries.filter((e) => e.source).map((e) => [e.id, e.source]));
-  const { events, tasks } = splitEntries(entries, new Date(), DAYS_AHEAD);
-  const clean = ({ id, title, location, allDay, start, end, url }) => ({ id, title, location, allDay, start, end, url });
-  const agenda = entries.filter((e) => !/^\s*(tarea|hecha):/i.test(e.title)).map(clean);
-  return { events: events.map(clean), agenda, tasks, calendars: calendars.filter((c) => c.writable).map(({ href, name }) => ({ href, name })) };
+  const { events, agenda, tasks, done } = splitEntries(entries, new Date(), DAYS_AHEAD);
+  const clean = ({ id, title, client, location, allDay, start, end, url }) => ({ id, title, client, location, allDay, start, end, url });
+  return { events: events.map(clean), agenda: agenda.map(clean), tasks, done, calendars: calendars.filter((c) => c.writable).map(({ href, name }) => ({ href, name })) };
+}
+
+/** Lee cada listado de MN por separado: si uno falla, los demás siguen y de ese queda lo último leído. */
+async function readMn(errors) {
+  const out = {};
+  await Promise.all(Object.keys(KINDS).map(async (kind) => {
+    const link = settings.mn[kind];
+    if (!link) return;
+    try {
+      const t = await readMnFile(link.file, kind);
+      out[kind] = { rows: toRecords(t, link.map, kind), updated: t.updated };
+    } catch (err) {
+      errors[`mn-${kind}`] = err.message;
+      if (state.mn?.[kind]) out[kind] = state.mn[kind];
+    }
+  }));
+  return out;
 }
 
 async function collect() {
   if (isDemo()) {
     example ??= demo();
-    return { demo: true, ...view(example), calendars: [], errors: {}, connected: { mail: true, calendar: true, tasks: true }, canAdd: true };
+    return { demo: true, ...view(example), done: [], mn: {}, calendars: [], errors: {}, connected: { mail: true, calendar: true, tasks: true }, canAdd: true, canEdit: true };
   }
   const { mail, calendar } = settings;
   const usesOutlook = mail.type === 'outlook' || calendar.type === 'outlook';
@@ -108,36 +126,45 @@ async function collect() {
   const mailJob = mail.type === 'outlook' ? outlook.then((o) => o.mails)
     : mail.type === 'none' ? [] : fetchImap(mail, decrypt(mail.secret));
   const calJob = ['google', 'ics'].includes(calendar.type) ? readCalendar() : null;
-  const mnJob = settings.mn ? readMnFile(settings.mn.file).then((t) => ({ tasks: toTasks(t, settings.mn.map), updated: t.updated })) : null;
-  const [m, c, t, l, a, n] = await Promise.allSettled([
-    mailJob,
-    calJob ? calJob.then((r) => r.events) : calendar.type === 'outlook' ? outlook.then((o) => o.events) : [],
-    Promise.all([calJob?.then((r) => r.tasks) ?? [], outlook?.then((o) => o.tasks) ?? []]).then((r) => r.flat()),
-    calJob ? calJob.then((r) => r.calendars) : [],
-    calJob ? calJob.then((r) => r.agenda) : [],
-    mnJob,
-  ]);
-  const errors = {};
+  const mnErrors = {};
+  const mnJob = readMn(mnErrors);
+  const none = { events: [], agenda: [], tasks: [], done: [], calendars: [] };
+  const [m, c, o] = await Promise.allSettled([mailJob, calJob ?? none, outlook]);
+  const mn = await mnJob;
   // Si algo falla se conserva lo último que se vio, con el aviso del fallo.
-  const keep = (key, name, r) => {
-    if (r.status === 'fulfilled') return r.value;
-    errors[name] = r.reason.message;
-    return state.demo ? [] : state[key];
-  };
-  const fromMn = (x) => x.source === 'MN Program';
-  const tasks = keep('tasks', 'tasks', t).filter((x) => !fromMn(x));
-  const mnTasks = n.status === 'fulfilled' ? n.value?.tasks ?? [] : state.tasks.filter(fromMn);
-  if (n.status === 'rejected') errors.mn = n.reason.message;
-  return {
+  const errors = { ...mnErrors };
+  const before = state.demo ? none : state;
+  let found = none;
+  if (c.status === 'fulfilled') found = c.value; else errors.calendar = c.reason.message;
+  const keepCalendar = c.status === 'rejected';
+  const tasksOf = (source) => before.tasks.filter((x) => x.source === source);
+  let outlookTasks = [], events = keepCalendar ? before.events : found.events;
+  if (usesOutlook) {
+    if (o.status === 'fulfilled') {
+      outlookTasks = o.value.tasks.map((t) => ({ ...t, source: 'Outlook' }));
+      if (calendar.type === 'outlook') events = o.value.events;
+    } else {
+      errors[calendar.type === 'outlook' ? 'calendar' : 'mail'] = o.reason.message;
+      outlookTasks = tasksOf('Outlook');
+      if (calendar.type === 'outlook') events = before.events;
+    }
+  }
+  if (m.status === 'rejected') errors.mail = m.reason.message;
+  const all = {
     demo: false,
-    mails: keep('mails', 'mail', m), events: keep('events', 'calendar', c), tasks: [...tasks, ...mnTasks],
-    agenda: a.status === 'fulfilled' ? a.value : state.agenda,
-    mnUpdated: n.status === 'fulfilled' ? n.value?.updated ?? null : state.mnUpdated,
-    calendars: l.status === 'fulfilled' ? l.value : state.calendars,
+    mails: m.status === 'fulfilled' ? m.value : state.demo ? [] : state.mails,
+    events,
+    agenda: calendar.type === 'outlook' ? events : keepCalendar ? before.agenda : found.agenda,
+    tasks: [...(keepCalendar ? tasksOf(undefined) : found.tasks), ...outlookTasks, ...(mn.tasks?.rows ?? [])],
+    done: keepCalendar ? before.done : found.done,
+    calendars: keepCalendar ? before.calendars : found.calendars,
+    mn,
     errors,
-    connected: { mail: mail.type !== 'none', calendar: calendar.type !== 'none', tasks: usesOutlook || !!calJob || !!mnJob },
+    connected: { mail: mail.type !== 'none', calendar: calendar.type !== 'none', tasks: usesOutlook || !!calJob || !!settings.mn.tasks },
     canAdd: !!calJob,
+    canEdit: calendar.type === 'google',
   };
+  return { ...all, ...join(all) };
 }
 
 function refresh() {
@@ -152,11 +179,16 @@ function refresh() {
     push();
     // Al encender el ordenador internet puede tardar: se reintenta pronto.
     clearTimeout(retry);
-    if (Object.keys(state.errors).length) retry = setTimeout(refresh, 45 * 1000);
+    // Con una contraseña rechazada no se insiste: Google podría bloquear la cuenta.
+    if (Object.values(state.errors).some((e) => !/no ha aceptado/.test(e))) retry = setTimeout(refresh, 45 * 1000);
   })().finally(() => { running = null; });
   return running;
 }
-const snapshot = () => ({ ...state, settings: publicSettings(), version: app.getVersion(), newVersion: updates?.version() || null });
+const snapshot = () => ({
+  ...state,
+  mn: Object.fromEntries(Object.entries(state.mn ?? {}).filter(([, l]) => l).map(([kind, l]) => [kind, { updated: l.updated, count: l.rows.length }])),
+  settings: publicSettings(), version: app.getVersion(), newVersion: updates?.version() || null,
+});
 function push() {
   if (win && !win.isDestroyed()) win.webContents.send('state', snapshot());
   const n = state.mails.length;
@@ -192,10 +224,10 @@ async function openMail(id) {
   await openWeb(mail.url);
 }
 async function openItem(id) {
-  await openWeb([...state.events, ...state.tasks].find((e) => e.id === id)?.url);
+  await openWeb([...state.events, ...state.agenda, ...state.tasks, ...state.done].find((e) => e.id === id)?.url);
 }
 async function openWeb(url) {
-  if (/^https:\/\//i.test(url || '')) await shell.openExternal(url);
+  if (canOpen(url, settings.mail.web)) await shell.openExternal(url);
 }
 
 // ---------- Apuntar y completar ----------
@@ -222,12 +254,12 @@ async function addEntry(input) {
   await openWeb(prefilledLink(entry, settings.mail.type === 'gmail' ? settings.mail.user : ''));
   return { message: 'Se ha abierto Google Calendar con todo escrito. Pulsa Guardar allí.' };
 }
-async function completeTask(id) {
-  if (state.demo) { act(example, 'moveTask', { id, status: 'Hecha' }); await reload(); return { message: 'Tarea hecha.' }; }
-  const source = sources.get(id);
-  if (!source) throw new Error('Esa tarea ya no está. Pulsa Actualizar.');
-  try { await google().replace(source, markDone(source.ics)); } finally { await reload(); }
-  return { message: 'Tarea hecha. También queda marcada en Google Calendar.' };
+async function saveTask({ id, changes }) {
+  const done = changes.status === 'Hecha';
+  const source = sources.get(String(id));
+  if (!source) throw new Error('Esa tarea no se puede cambiar desde el panel.');
+  try { await google().replace(source, editTask(source.ics, changes)); } finally { await reload(); }
+  return { message: done ? 'Tarea hecha. También queda marcada en Google Calendar.' : 'Tarea cambiada. También en Google Calendar.' };
 }
 // Expedientes, cobros, jornada...: de momento solo existen en la oficina de ejemplo.
 async function officeAction({ action, payload }) {
@@ -236,29 +268,41 @@ async function officeAction({ action, payload }) {
   await reload();
   return { message };
 }
-// ---------- Listado de MN Program ----------
+// ---------- Listados de MN Program ----------
 let chosenMn = null;
-async function chooseMn() {
-  const res = await dialog.showOpenDialog(win, { title: 'Listado de tareas de MN Program', properties: ['openFile'], filters: [{ name: 'Excel o CSV', extensions: ['xlsx', 'csv'] }] });
+const mnKind = (kind) => { if (!Object.hasOwn(KINDS, kind)) throw new Error('Ese listado no existe.'); return kind; };
+async function chooseMn(kind) {
+  mnKind(kind);
+  const res = await dialog.showOpenDialog(win, { title: 'Listado exportado de MN Program', properties: ['openFile'], filters: [{ name: 'Excel o CSV', extensions: ['xlsx', 'csv'] }] });
   if (res.canceled) return { canceled: true };
-  const table = await readMnFile(res.filePaths[0]);
-  chosenMn = { file: res.filePaths[0], headers: table.headers };
-  return { name: path.basename(chosenMn.file), headers: [...new Set(table.headers.filter(Boolean))], map: guess(table.headers) };
+  const table = await readMnFile(res.filePaths[0], kind);
+  chosenMn = { kind, file: res.filePaths[0], headers: table.headers };
+  return { name: path.basename(chosenMn.file), headers: [...new Set(table.headers.filter(Boolean))], map: guess(table.headers, kind) };
 }
-async function linkMn(map) {
-  if (!chosenMn) throw new Error('Elige antes el archivo.');
-  const clean = Object.fromEntries(['title', 'client', 'worker', 'due', 'status'].map((f) => [f, chosenMn.headers.includes(map[f]) ? map[f] : '']));
-  if (!clean.title) throw new Error('Elige la columna que dice qué hay que hacer.');
-  settings.mn = { file: chosenMn.file, map: clean };
+async function linkMn({ kind, map }) {
+  if (chosenMn?.kind !== mnKind(kind)) throw new Error('Elige antes el archivo.');
+  const fields = Object.keys(KINDS[kind]);
+  const clean = Object.fromEntries(fields.map((f) => [f, chosenMn.headers.includes(map[f]) ? map[f] : '']));
+  if (!clean[fields[0]]) throw new Error('Elige la primera columna: es la única que hace falta siempre.');
+  settings.mn = { ...settings.mn, [kind]: { file: chosenMn.file, map: clean } };
   writeSettings();
   await reload();
-  return state.errors.mn ? { error: state.errors.mn } : { message: 'Tareas de MN Program añadidas al panel.' };
+  const error = state.errors[`mn-${kind}`];
+  return error ? { error } : { message: `Listado añadido con ${state.mn[kind].rows.length} ${state.mn[kind].rows.length === 1 ? 'fila' : 'filas'}.` };
 }
-async function unlinkMn() {
-  settings.mn = null;
+async function unlinkMn(kind) {
+  const { [mnKind(kind)]: _gone, ...rest } = settings.mn;
+  settings.mn = rest;
+  if (state.mn) state = { ...state, mn: { ...state.mn, [kind]: undefined } };
   writeSettings();
   await reload();
-  return { message: 'El listado de MN Program ya no está en el panel. El archivo no se ha tocado.' };
+  return { message: 'Listado quitado del panel. El archivo no se ha tocado.' };
+}
+async function writeMail(to) {
+  if (!/^[^\s@<>,;]+@[^\s@<>,;]+$/.test(to)) throw new Error('Ese correo no es válido.');
+  const q = new URLSearchParams({ view: 'cm', fs: '1', to });
+  if (settings.mail.type === 'gmail') q.set('authuser', settings.mail.user);
+  await openWeb(`https://mail.google.com/mail/?${q}`);
 }
 async function saveName(name) {
   settings.name = String(name ?? '').trim().slice(0, 60);
@@ -281,8 +325,8 @@ function showWindow() {
 function createWindow() {
   win = new BrowserWindow({
     width: 1320, height: 860, minWidth: 760, minHeight: 560, show: false, autoHideMenuBar: true,
-    backgroundColor: '#f5f7f8', icon: ICON, title: 'Panel de Oficina',
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false },
+    backgroundColor: '#f5f7f8', icon: ICON, title: 'Cargando el panel',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false, devTools: !app.isPackaged },
   });
   win.removeMenu();
   // Tras actualizarse con la ventana cerrada, vuelve sin molestar.
@@ -294,7 +338,9 @@ function createWindow() {
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   // Cerrar la ventana la deja junto al reloj para que sigan llegando los avisos.
   win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); } });
-  win.loadFile(path.join(__dirname, 'ui', 'index.html'));
+  // Al volver de Gmail o del calendario se ve ya lo que se haya cambiado allí.
+  win.on('focus', () => { if (state.updatedAt && Date.now() - new Date(state.updatedAt) > 30 * 1000) refresh(); });
+  win.loadURL(`${ORIGIN}/index.html`);
 }
 
 function saveSettings(input) {
@@ -327,10 +373,18 @@ function saveSettings(input) {
   writeSettings();
   applyAutostart();
   if (mailChanged) { knownMailIds = null; state = { ...state, mails: [] }; }
-  if (calChanged || (mailChanged && calType === 'google')) { sources = new Map(); state = { ...state, events: [], agenda: [], tasks: [], calendars: [] }; }
+  if (calChanged || (mailChanged && calType === 'google')) { sources = new Map(); state = { ...state, events: [], agenda: [], tasks: [], done: [], calendars: [] }; }
 }
 
 app.commandLine.appendSwitch('lang', 'es-ES'); // fechas y horas en español
+
+registerScheme(protocol);
+// Toda orden de la ventana pasa por aquí; las de otro origen se descartan.
+const handle = (channel, fn) => ipcMain.handle(channel, async (event, arg) => {
+  if (!isTrusted(event)) throw new Error('Origen no permitido');
+  return fn(arg);
+});
+const answer = (fn) => async (arg) => { try { return await fn(arg); } catch (err) { return { error: err.message }; } };
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
@@ -339,28 +393,25 @@ else {
   app.on('before-quit', () => { quitting = true; });
   app.on('window-all-closed', () => {});
   app.whenReady().then(() => {
+    lockSession(session.defaultSession);
     settings = loadSettings();
     applyAutostart();
-    ipcMain.handle('state', () => snapshot());
-    ipcMain.handle('refresh', async () => { await refresh(); });
-    ipcMain.handle('open-mail', (_e, id) => openMail(String(id)));
-    ipcMain.handle('update', () => updates?.install());
-    ipcMain.handle('app-password', () => openWeb('https://myaccount.google.com/apppasswords'));
-    ipcMain.handle('open-item', (_e, id) => openItem(String(id)));
-    const answer = (fn) => async (_e, arg) => { try { return await fn(arg); } catch (err) { return { error: err.message }; } };
-    ipcMain.handle('add', answer(addEntry));
-    ipcMain.handle('open-calendar', openCalendar);
-    ipcMain.handle('name', answer(saveName));
-    ipcMain.handle('mn-choose', answer(chooseMn));
-    ipcMain.handle('mn-link', answer(linkMn));
-    ipcMain.handle('mn-unlink', answer(unlinkMn));
-    ipcMain.handle('office', answer(officeAction));
-    ipcMain.handle('complete', answer((id) => completeTask(String(id))));
-    ipcMain.handle('save', async (_e, input) => {
-      try { saveSettings(input); } catch (err) { return { error: err.message }; }
-      await reload();
-      return { errors: state.errors };
-    });
+    handle('state', () => snapshot());
+    handle('refresh', async () => { await refresh(); });
+    handle('update', () => updates?.install());
+    handle('open-mail', (id) => openMail(String(id)));
+    handle('open-item', (id) => openItem(String(id)));
+    handle('open-calendar', () => openCalendar());
+    handle('write-mail', (to) => writeMail(String(to)));
+    handle('app-password', () => openWeb('https://myaccount.google.com/apppasswords'));
+    handle('add', answer(addEntry));
+    handle('save-task', answer(saveTask));
+    handle('office', answer(officeAction));
+    handle('name', answer(saveName));
+    handle('mn-choose', answer(chooseMn));
+    handle('mn-link', answer(linkMn));
+    handle('mn-unlink', answer(unlinkMn));
+    handle('save', answer(async (input) => { saveSettings(input); await reload(); return { errors: state.errors }; }));
     createWindow();
     tray = new Tray(nativeImage.createFromPath(ICON).resize({ width: 16, height: 16 }));
     tray.setContextMenu(Menu.buildFromTemplate([
@@ -380,6 +431,7 @@ else {
       });
       updates.start();
     }
+    powerMonitor.on('resume', () => setTimeout(refresh, 5000));
     refresh();
     setInterval(refresh, REFRESH_MS);
     setInterval(remind, 60 * 1000);

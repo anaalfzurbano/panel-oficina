@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { zipSync, strToU8 } = require('fflate');
-const { parseRows, guess, toTasks, toDate, isDone } = require('../src/sources/mn');
+const { parseRows, guess, toRecords, toDate, toAmount, isDone } = require('../src/sources/mn');
 const day = (iso) => { const d = new Date(iso); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].join('-'); };
 
 test('CSV de Excel en español: punto y coma, acentos antiguos, comillas y título encima', () => {
@@ -9,7 +9,7 @@ test('CSV de Excel en español: punto y coma, acentos antiguos, comillas y títu
   const t = parseRows('x.csv', Uint8Array.from(Buffer.from(text, 'latin1')));
   const map = guess(t.headers);
   assert.deepEqual(map, { title: 'Asunto', client: 'Cliente', worker: 'Responsable', due: 'Fecha límite', status: 'Estado' });
-  const tasks = toTasks(t, map);
+  const tasks = toRecords(t, map);
   assert.equal(tasks.length, 1);
   assert.deepEqual([tasks[0].title, tasks[0].client, tasks[0].worker, day(tasks[0].due)], ['Llamar; urgente', 'Peña "SL"', 'Luis', '2027-1-5']);
 });
@@ -23,7 +23,7 @@ test('Excel: textos compartidos, celdas vacías y fecha como número', () => {
     'xl/worksheets/hoja.xml': x('<worksheet><sheetData><row><c r="A1" t="s"><v>0</v></c><c r="C1" t="s"><v>1</v></c></row><row><c r="A2" t="s"><v>2</v></c><c r="C2"><v>46392</v></c></row></sheetData></worksheet>'),
   });
   const t = parseRows('x.xlsx', bytes);
-  const [task] = toTasks(t, guess(t.headers));
+  const [task] = toRecords(t, guess(t.headers));
   assert.deepEqual([task.title, day(task.due)], ['Pedir A & B', '2027-1-5']);
 });
 
@@ -35,4 +35,17 @@ test('estados y fechas dudosas', () => {
   assert.equal(toDate('31/02/2027'), null);
   assert.equal(toDate(''), null);
   assert.throws(() => parseRows('x.xls', new Uint8Array()), /\.xlsx o \.csv/);
+});
+
+test('clientes, expedientes y facturas de MN', () => {
+  const rows = (kind, text) => { const t = parseRows('x.csv', Buffer.from(text), kind); return toRecords(t, guess(t.headers, kind), kind); };
+  assert.deepEqual(rows('clients', 'Nombre;Teléfono;Correo electrónico\nBar;600;HOLA@Bar.es\n'), [{ name: 'Bar', phone: '600', email: 'hola@bar.es', contact: '', address: '' }]);
+  const [c, closed] = rows('cases', 'Número;Descripción;Cliente;Estado\n7;Obra;Bar;Abierto\n8;Otra;Bar;Cerrado\n');
+  assert.deepEqual([c.id, c.title, c.phase, closed.phase], ['7', 'Obra', 'Abierto', 'Cerrado']);
+  const inv = rows('invoices', 'Factura;Cliente;Total;Vencimiento;Estado\nF1;Bar;"1.234,50 €";01/01/2027;Pendiente\nF2;Bar;20;01/01/2027;Cobrada\n');
+  assert.deepEqual(inv.map((i) => [i.id, i.amount, i.paid]), [['F1', 1234.5, false], ['F2', 20, true]]);
+});
+
+test('importes escritos de varias formas', () => {
+  assert.deepEqual(['1.234', '1234.56', '1.234.567,8 €', '-20,5', ''].map(toAmount), [1234, 1234.56, 1234567.8, -20.5, 0]);
 });

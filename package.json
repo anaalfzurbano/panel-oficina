@@ -1,7 +1,7 @@
 {
   "name": "panel-oficina",
   "productName": "Panel de Oficina",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Panel de inicio con correos, citas, tareas y clientes",
   "author": "Panel de Oficina",
   "main": "src/main.js",
@@ -40,6 +40,15 @@
       "provider": "github",
       "owner": "anaalfzurbano",
       "repo": "panel-oficina"
+    },
+    "electronFuses": {
+      "runAsNode": false,
+      "enableCookieEncryption": true,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "grantFileProtocolExtraPrivileges": false
     }
   },
   "dependencies": {
@@ -54,5 +63,9 @@
     "electron-builder": "^26.18.0",
     "playwright-core": "^1.66.1",
     "resedit": "^3.1.1"
+  },
+  "overrides": {
+    "semver": "^7.8.6",
+    "minimatch": "^11.0.33", "tar": "^8.2.4"
   }
 }

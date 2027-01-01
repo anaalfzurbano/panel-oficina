@@ -2,8 +2,8 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'">
-<title>Panel de Oficina</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'">
+<title>Cargando el panel</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -12,12 +12,12 @@
   <input type="search" id="find" placeholder="Buscar en todo" aria-label="Buscar en todo" autocomplete="off" hidden>
   <nav>
     <button data-view="hoy">Hoy</button>
-    <button data-view="agenda" data-agenda hidden>Agenda</button>
+    <button data-view="agenda" hidden>Agenda</button>
     <button data-view="tareas">Tareas <span class="count" id="n-tareas"></span></button>
     <button data-view="clientes">Clientes <span class="count" id="n-clientes"></span></button>
-    <button data-view="expedientes" data-office hidden>Expedientes</button>
-    <button data-view="cobros" data-office hidden>Cobros</button>
-    <button data-view="equipo" data-office hidden>Equipo</button>
+    <button data-view="expedientes" hidden>Expedientes</button>
+    <button data-view="cobros" hidden>Cobros</button>
+    <button data-view="equipo" hidden>Equipo</button>
     <button data-view="ajustes">Ajustes</button>
   </nav>
   <div class="foot">

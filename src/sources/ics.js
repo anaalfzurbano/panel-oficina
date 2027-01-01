@@ -50,11 +50,24 @@ function parseIcs(text, from, to) {
   return out.sort((a, b) => a.start.localeCompare(b.start));
 }
 
+/** Lee una respuesta con tope de tamaño, para que un servidor no pueda llenar la memoria. */
+async function readText(res, max = 20 * 1024 * 1024) {
+  const parts = [];
+  let size = 0;
+  for await (const part of res.body ?? []) {
+    size += part.length;
+    if (size > max) throw new Error('La respuesta es demasiado grande.');
+    parts.push(part);
+  }
+  return Buffer.concat(parts).toString('utf8');
+}
+
 async function fetchIcs(url, from, to, fetchImpl = fetch) {
   const res = await fetchImpl(url.trim().replace(/^webcal:/i, 'https:'), { signal: AbortSignal.timeout(20000) });
   if (!res.ok) throw new Error(`El calendario respondió con el error ${res.status}. Revisa el enlace.`);
-  const text = await res.text();
+  if (new URL(res.url || 'https://x').protocol !== 'https:') throw new Error('Ese calendario no usa una conexión segura.');
+  const text = await readText(res);
   if (!text.includes('BEGIN:VCALENDAR')) throw new Error('Ese enlace no es un calendario iCal. Tiene que acabar normalmente en .ics');
   return parseIcs(text, from, to);
 }
-module.exports = { parseIcs, fetchIcs };
+module.exports = { parseIcs, fetchIcs, readText };

@@ -1,4 +1,4 @@
-// Tareas de MN Program a partir de un listado exportado a Excel o CSV.
+// Listados exportados de MN Program a Excel o CSV: tareas, clientes, expedientes y facturas.
 // MN no documenta ninguna forma de leer tareas en directo, así que se relee el archivo:
 // si se vuelve a exportar encima, el panel recoge los cambios. Nunca escribe en él.
 const fs = require('fs/promises');
@@ -7,12 +7,38 @@ const { unzipSync, strFromU8 } = require('fflate');
 const { XMLParser } = require('fast-xml-parser');
 
 const MAX_BYTES = 20 * 1024 * 1024;
-const FIELDS = {
-  title: ['tarea', 'asunto', 'titulo', 'descripcion', 'actuacion', 'concepto', 'trabajo'],
-  client: ['cliente', 'contacto', 'empresa', 'razon social'],
-  worker: ['trabajador', 'responsable', 'asignado', 'operador', 'usuario', 'empleado', 'profesional'],
-  due: ['vencimiento', 'fecha limite', 'fecha fin', 'fecha prevista', 'plazo', 'fecha'],
-  status: ['estado', 'situacion', 'realizada', 'finalizada', 'hecha'],
+// Palabras por las que se reconoce cada columna. La primera de cada listado es la obligatoria.
+const KINDS = {
+  tasks: {
+    title: ['tarea', 'asunto', 'titulo', 'descripcion', 'actuacion', 'concepto', 'trabajo'],
+    client: ['cliente', 'contacto', 'empresa', 'razon social'],
+    worker: ['trabajador', 'responsable', 'asignado', 'operador', 'usuario', 'empleado', 'profesional'],
+    due: ['vencimiento', 'fecha limite', 'fecha fin', 'fecha prevista', 'plazo', 'fecha'],
+    status: ['estado', 'situacion', 'realizada', 'finalizada', 'hecha'],
+  },
+  clients: {
+    name: ['cliente', 'nombre completo', 'razon social', 'nombre', 'empresa'],
+    phone: ['movil', 'telefono', 'tlf', 'tel'],
+    email: ['email', 'e-mail', 'correo', 'mail'],
+    contact: ['persona de contacto', 'contacto'],
+    address: ['direccion', 'domicilio'],
+  },
+  cases: {
+    title: ['expediente', 'descripcion', 'titulo', 'asunto', 'proyecto'],
+    code: ['numero', 'codigo', 'referencia', 'num', 'ref', 'nº'],
+    client: ['cliente', 'contacto', 'razon social'],
+    owner: ['responsable', 'trabajador', 'profesional', 'operador', 'usuario'],
+    phase: ['fase', 'estado', 'situacion'],
+    deadline: ['fecha limite', 'vencimiento', 'fecha fin', 'plazo'],
+  },
+  invoices: {
+    id: ['numero', 'factura', 'num', 'nº', 'codigo'],
+    client: ['cliente', 'razon social', 'contacto'],
+    concept: ['concepto', 'descripcion'],
+    amount: ['total', 'importe'],
+    due: ['vencimiento', 'fecha'],
+    status: ['cobrada', 'pagada', 'estado', 'situacion'],
+  },
 };
 const plain = (v) => String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 const list = (v) => (v === undefined || v === '' ? [] : Array.isArray(v) ? v : [v]);
@@ -66,7 +92,7 @@ function parseXlsx(bytes) {
   });
 }
 
-function parseRows(name, bytes) {
+function parseRows(name, bytes, kind = 'tasks') {
   const ext = path.extname(name).toLowerCase();
   let rows;
   if (ext === '.csv' || ext === '.txt') {
@@ -77,7 +103,7 @@ function parseRows(name, bytes) {
     try { rows = parseXlsx(bytes); } catch { throw new Error('No se puede leer ese Excel. Ábrelo y guárdalo otra vez como .xlsx.'); }
   } else throw new Error('El archivo tiene que ser .xlsx o .csv.');
   // Encima de la cabecera puede haber un título: la cabecera es la fila que más columnas conocidas tiene.
-  const score = (r) => Object.values(guess(r)).filter((c) => c).length;
+  const score = (r) => Object.values(guess(r, kind)).filter((c) => c).length;
   const top = rows.slice(0, 15);
   const best = top.reduce((b, r, i) => (score(r) > score(top[b]) ? i : b), 0);
   const headers = (rows[best] || []).map((h) => h.trim());
@@ -85,9 +111,9 @@ function parseRows(name, bytes) {
   return { headers, rows: rows.slice(best + 1).filter((r) => r.some((c) => c.trim())) };
 }
 
-function guess(headers) {
+function guess(headers, kind = 'tasks') {
   const names = headers.map(plain), used = new Set(), map = {};
-  for (const [field, words] of Object.entries(FIELDS)) {
+  for (const [field, words] of Object.entries(KINDS[kind])) {
     const hit = words.flatMap((w) => [names.findIndex((n) => n === w), names.findIndex((n) => n.includes(w))]).find((i) => i >= 0 && !used.has(i));
     map[field] = hit === undefined ? '' : headers[hit];
     if (hit !== undefined) used.add(hit);
@@ -114,16 +140,30 @@ function isDone(value, header) {
   return /^(si|x|1|true|verdadero)$/.test(v) && /realizad|finalizad|hech|terminad|completad/.test(plain(header));
 }
 
-function toTasks({ headers, rows }, map) {
-  const at = Object.fromEntries(Object.keys(FIELDS).map((f) => [f, map[f] ? headers.indexOf(map[f]) : -1]));
-  if (at.title < 0) throw new Error('El listado de MN Program ya no tiene la columna de la tarea. Vuelve a elegirlo en Ajustes.');
-  const get = (r, f) => (at[f] < 0 ? '' : (r[at[f]] ?? '').trim());
-  return rows.filter((r) => get(r, 'title') && !isDone(get(r, 'status'), map.status)).map((r, i) => ({
-    id: `mn/${i}`, title: get(r, 'title'), client: get(r, 'client'), worker: get(r, 'worker'), due: toDate(get(r, 'due')), source: 'MN Program',
-  }));
+/** "1.234,56 €", "1234.56" o "1234" en número. */
+function toAmount(v) {
+  let t = v.replace(/[^\d.,-]/g, '');
+  if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
+  else if (/^-?\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, '');
+  return Number.isFinite(Number(t)) ? Number(t) : 0;
+}
+const isPaid = (v, header) => isDone(v, `${header} finalizada`) || /^(cobrad|pagad|liquidad|saldad)/.test(plain(v));
+
+function toRecords({ headers, rows }, map, kind = 'tasks') {
+  const fields = Object.keys(KINDS[kind]);
+  const at = Object.fromEntries(fields.map((f) => [f, map[f] ? headers.indexOf(map[f]) : -1]));
+  if (at[fields[0]] < 0) throw new Error('El listado de MN Program ya no tiene la columna principal. Vuelve a elegirlo en Ajustes.');
+  const read = (r) => Object.fromEntries(fields.map((f) => [f, at[f] < 0 ? '' : (r[at[f]] ?? '').trim().slice(0, 500)]));
+  const all = rows.slice(0, 20000).map(read).filter((r) => r[fields[0]]);
+  return {
+    tasks: () => all.filter((r) => !isDone(r.status, map.status)).map((r, i) => ({ id: `mn/${i}`, title: r.title, client: r.client, worker: r.worker, due: toDate(r.due), status: /curso|proceso|iniciad/.test(plain(r.status)) ? 'En curso' : 'Por hacer', priority: 'Normal', source: 'MN Program' })),
+    clients: () => all.map((r) => ({ ...r, email: r.email.toLowerCase() })),
+    cases: () => all.map((r, i) => ({ ...r, id: r.code || `${i + 1}`, phase: isDone(r.phase, map.phase) ? 'Cerrado' : r.phase, deadline: toDate(r.deadline) })),
+    invoices: () => all.map((r) => ({ id: r.id, client: r.client, concept: r.concept, amount: toAmount(r.amount), due: toDate(r.due), paid: isPaid(r.status, map.status) })),
+  }[kind]();
 }
 
-async function readMnFile(file) {
+async function readMnFile(file, kind) {
   let stat, bytes;
   try {
     stat = await fs.stat(file);
@@ -132,6 +172,6 @@ async function readMnFile(file) {
   } catch (err) {
     throw new Error(err.message === 'grande' ? 'El archivo es demasiado grande.' : `No se puede abrir el listado de MN Program (${path.basename(file)}). Comprueba que sigue en su sitio.`);
   }
-  return { ...parseRows(file, new Uint8Array(bytes)), updated: stat.mtime.toISOString() };
+  return { ...parseRows(file, new Uint8Array(bytes), kind), updated: stat.mtime.toISOString() };
 }
-module.exports = { readMnFile, parseRows, guess, toTasks, toDate, isDone };
+module.exports = { readMnFile, parseRows, guess, toRecords, toDate, toAmount, isDone, KINDS };

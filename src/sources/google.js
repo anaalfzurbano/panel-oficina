@@ -1,7 +1,7 @@
 // Google Calendar por CalDAV con la misma contraseña de aplicación que usa Gmail.
 // Es la dirección antigua de Google: la nueva solo admite OAuth con un proyecto propio en Google Cloud.
 const { XMLParser } = require('fast-xml-parser');
-const { parseIcs } = require('./ics');
+const { parseIcs, readText } = require('./ics');
 
 const BASE = 'https://www.google.com';
 const TIMEOUT = 20000;
@@ -34,7 +34,7 @@ class GoogleCalendar {
 
   async multistatus(method, href, depth, body) {
     const res = await this.request(method, href, { body, headers: { Depth: String(depth), 'Content-Type': 'application/xml; charset=utf-8' } });
-    return list(xml.parse(await res.text()).multistatus?.response).map((r) => ({
+    return list(xml.parse(await readText(res, 60 * 1024 * 1024)).multistatus?.response).map((r) => ({
       href: String(r.href),
       prop: Object.assign({}, ...list(r.propstat).filter((p) => / 200 /.test(`${p.status} `)).map((p) => p.prop)),
     }));

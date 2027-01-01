@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { gmailLink, calendarLink, prefilledLink, calendarIdFromIcs } = require('../src/links');
-const { splitEntries, readForm, toIcs, markDone } = require('../src/entries');
+const { splitEntries, readForm, toIcs, editTask } = require('../src/entries');
 const { parseIcs } = require('../src/sources/ics');
 const { GoogleCalendar } = require('../src/sources/google');
 
@@ -31,9 +31,10 @@ test('una tarea va al calendario, vuelve como tarea y desaparece al hacerla', ()
   const { tasks: [t], events } = read(ics);
   assert.deepEqual([t.title, t.worker, t.client, t.canComplete, new Date(t.due).getDate()], ['Llamar, hoy; ya', 'Luis', 'Bar "La Plaza"', true, 4]);
   assert.equal(events.length, 0);
-  const done = markDone(ics);
+  const done = editTask(ics, { status: 'Hecha' });
   assert.match(done, /SUMMARY:Hecha: Llamar/);
-  assert.deepEqual(read(done), { events: [], tasks: [] });
+  const after = read(done);
+  assert.deepEqual([after.events.length, after.tasks.length, after.agenda.length], [0, 0, 0]);
 });
 
 test('formulario: cita con hora local, y errores claros', () => {
@@ -48,4 +49,23 @@ test('formulario: cita con hora local, y errores claros', () => {
 
 test('la contraseña no sale hacia otro servidor', async () => {
   await assert.rejects(new GoogleCalendar('a@gmail.com', 'x').request('GET', 'https://malo.example/'), /inesperada/);
+});
+
+test('cambiar una tarea respeta las notas y no deja colar líneas', () => {
+  const ics = toIcs({ ...readForm({ kind: 'task', title: 'A', date: '2027-01-04', client: 'Bar' }), description: 'Cliente: Bar<br>Nota mía: traer llaves' }, 'u');
+  const out = editTask(ics, { title: 'B', status: 'En curso', priority: 'Alta', worker: 'Luis\nCliente: Otro', date: '2027-01-10' });
+  const range = [new Date(2026, 11, 1), new Date(2027, 1, 1)];
+  const [e] = parseIcs(out, ...range);
+  const { tasks: [t] } = splitEntries([{ ...e, source: {} }], new Date(2027, 0, 4), 14);
+  assert.deepEqual([t.title, t.status, t.priority, t.client, new Date(t.due).getDate()], ['B', 'En curso', 'Alta', 'Bar', 10]);
+  assert.match(e.description, /Nota mía: traer llaves/);
+  const back = parseIcs(editTask(editTask(out, { status: 'Hecha' }), { status: 'Por hacer' }), ...range)[0];
+  assert.equal(back.title, 'Tarea: B');
+  assert.throws(() => editTask(ics, { status: 'x' }), /no existe/);
+});
+
+test('una invitación con texto enorme no bloquea el panel', () => {
+  const t0 = Date.now();
+  splitEntries([{ id: 'x', title: 'Tarea: x', description: '<'.repeat(2e6), start: new Date().toISOString(), end: new Date().toISOString() }], new Date(), 14);
+  assert.ok(Date.now() - t0 < 300);
 });

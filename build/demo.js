@@ -7,8 +7,8 @@ const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 function fakePanel(lib, version) {
   const data = lib.demo();
   const listeners = [];
-  const settings = { name: '', autostart: true, mail: { type: 'none', user: '', host: '', port: 993, web: '' }, calendar: { type: 'none' } };
-  const state = async () => structuredClone({ demo: true, ...lib.view(data), calendars: [], errors: {}, connected: { mail: true, calendar: true, tasks: true }, canAdd: true, updatedAt: new Date().toISOString(), settings, version, newVersion: null });
+  const settings = { name: '', autostart: true, mail: { type: 'none', user: '', host: '', port: 993, web: '' }, calendar: { type: 'none' }, mn: {} };
+  const state = async () => structuredClone({ demo: true, ...lib.view(data), calendars: [], errors: {}, connected: { mail: true, calendar: true, tasks: true }, canAdd: true, canEdit: true, updatedAt: new Date().toISOString(), settings, version, newVersion: null });
   const push = async () => { const s = await state(); listeners.forEach((fn) => fn(s)); };
   const act = async (action, payload) => {
     try { const message = lib.act(data, action, payload); await push(); return { message }; } catch (err) { return { error: err.message }; }
@@ -26,7 +26,6 @@ function fakePanel(lib, version) {
     },
     add: (input) => act(input.kind === 'task' ? 'addTask' : 'addEvent', input),
     office: act,
-    complete: (id) => act('moveTask', { id, status: 'Hecha' }),
   };
   // Una página web no debe recoger cuentas ni contraseñas.
   new MutationObserver(() => {
