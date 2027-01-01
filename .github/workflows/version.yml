@@ -1,0 +1,31 @@
+# Cada vez que cambia la versión de package.json en main: prueba, crea el instalador y lo publica.
+name: Publicar versión
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: version
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm test
+      - run: node build/dist.js
+      - run: node build/dist.js --prueba
+      - name: Probar instalación y actualización
+        shell: pwsh
+        run: ./build/probar-actualizacion.ps1
+      - name: Publicar
+        shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          v="v$(node -p "require('./package.json').version")"
+          if gh release view "$v" >/dev/null 2>&1; then echo "$v ya está publicada"; exit 0; fi
+          gh release create "$v" dist/*.exe dist/*.exe.blockmap dist/latest.yml --title "$v" --target "$GITHUB_SHA" --notes "Panel de Oficina $v"

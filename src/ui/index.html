@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'">
+<title>Panel de Oficina</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside>
+  <p class="brand">Panel de Oficina</p>
+  <nav>
+    <button data-view="hoy">Hoy</button>
+    <button data-view="tareas">Tareas <span class="count" id="n-tareas"></span></button>
+    <button data-view="clientes">Clientes <span class="count" id="n-clientes"></span></button>
+    <button data-view="ajustes">Ajustes</button>
+  </nav>
+  <div class="foot">
+    <p id="updated" role="status"></p>
+    <button id="refresh">Actualizar</button>
+  </div>
+</aside>
+<main>
+  <div id="demo" class="demo" hidden>
+    <p><strong>Datos de ejemplo.</strong> Nada de lo que ves es real hasta que conectes tu cuenta de Google u otro correo.</p>
+    <button data-view="ajustes">Conectar</button>
+  </div>
+  <div id="update" class="demo update" hidden>
+    <p><strong>Hay una versión nueva.</strong> Se instalará sola cuando cierres esta ventana.</p>
+    <button id="update-now">Actualizar ahora</button>
+  </div>
+  <div id="view"></div>
+</main>
+<div id="toast" role="status" popover="manual"></div>
+<script src="app.js"></script>
+</body>
+</html>

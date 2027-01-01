@@ -1,0 +1,57 @@
+{
+  "name": "panel-oficina",
+  "productName": "Panel de Oficina",
+  "version": "0.3.0",
+  "description": "Panel de inicio con correos, citas, tareas y clientes",
+  "author": "Panel de Oficina",
+  "main": "src/main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "dist": "node build/dist.js"
+  },
+  "build": {
+    "appId": "es.paneloficina.app",
+    "files": [
+      "src/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "electronLanguages": [
+      "es",
+      "en-US"
+    ],
+    "afterPack": "build/afterPack.js",
+    "win": {
+      "target": "nsis",
+      "signAndEditExecutable": false,
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": true,
+      "language": "3082",
+      "artifactName": "Instalar-Panel-de-Oficina-${version}.${ext}"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "anaalfzurbano",
+      "repo": "panel-oficina"
+    }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "fast-xml-parser": "^5.12.2",
+    "ical.js": "^2.2.1",
+    "imapflow": "^2.16.0"
+  },
+  "devDependencies": {
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0",
+    "playwright-core": "^1.66.1",
+    "resedit": "^3.1.1"
+  }
+}
