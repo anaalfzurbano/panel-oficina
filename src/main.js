@@ -7,7 +7,7 @@ const { splitEntries, readForm, toIcs, markDone } = require('./entries');
 const { calendarLink, prefilledLink, calendarIdFromIcs } = require('./links');
 const { createUpdates } = require('./updates');
 const { GoogleCalendar } = require('./sources/google');
-const { demo } = require('./sources/demo');
+const { demo, act, view } = require('./sources/demo');
 const { fetchIcs } = require('./sources/ics');
 const { fetchImap } = require('./sources/imap');
 const { fetchOutlook, openOutlookMail } = require('./sources/outlook');
@@ -96,7 +96,7 @@ async function readCalendar() {
 async function collect() {
   if (isDemo()) {
     example ??= demo();
-    return { demo: true, ...example, calendars: [], errors: {}, connected: { mail: true, calendar: true, tasks: true }, canAdd: true };
+    return { demo: true, ...view(example), calendars: [], errors: {}, connected: { mail: true, calendar: true, tasks: true }, canAdd: true };
   }
   const { mail, calendar } = settings;
   const usesOutlook = mail.type === 'outlook' || calendar.type === 'outlook';
@@ -189,10 +189,7 @@ async function openWeb(url) {
 async function addEntry(input) {
   const entry = readForm(input);
   if (state.demo) {
-    const id = randomUUID();
-    if (input.kind === 'task') example.tasks.push({ id, title: entry.title.replace(/^Tarea: /, ''), worker: String(input.worker || ''), client: String(input.client || ''), due: entry.start.toISOString(), canComplete: true });
-    else example.events.push({ id, title: entry.title, location: entry.location, allDay: false, start: entry.start.toISOString(), end: entry.end.toISOString() });
-    example.events.sort((a, b) => a.start.localeCompare(b.start));
+    act(example, input.kind === 'task' ? 'addTask' : 'addEvent', input);
     await reload();
     return { message: 'Apuntado solo como ejemplo. Con tu cuenta conectada irá a Google Calendar.' };
   }
@@ -213,11 +210,18 @@ async function addEntry(input) {
   return { message: 'Se ha abierto Google Calendar con todo escrito. Pulsa Guardar allí.' };
 }
 async function completeTask(id) {
-  if (state.demo) { example.tasks = example.tasks.filter((t) => t.id !== id); await reload(); return { message: 'Tarea hecha.' }; }
+  if (state.demo) { act(example, 'moveTask', { id, status: 'Hecha' }); await reload(); return { message: 'Tarea hecha.' }; }
   const source = sources.get(id);
   if (!source) throw new Error('Esa tarea ya no está. Pulsa Actualizar.');
   try { await google().replace(source, markDone(source.ics)); } finally { await reload(); }
   return { message: 'Tarea hecha. También queda marcada en Google Calendar.' };
+}
+// Expedientes, cobros, jornada...: de momento solo existen en la oficina de ejemplo.
+async function officeAction({ action, payload }) {
+  if (!state.demo) throw new Error('Esta parte todavía no está conectada.');
+  const message = act(example, String(action), payload);
+  await reload();
+  return { message };
 }
 async function reload() {
   await running; // la consulta en curso puede ser anterior al cambio
@@ -301,6 +305,7 @@ else {
     ipcMain.handle('open-item', (_e, id) => openItem(String(id)));
     const answer = (fn) => async (_e, arg) => { try { return await fn(arg); } catch (err) { return { error: err.message }; } };
     ipcMain.handle('add', answer(addEntry));
+    ipcMain.handle('office', answer(officeAction));
     ipcMain.handle('complete', answer((id) => completeTask(String(id))));
     ipcMain.handle('save', async (_e, input) => {
       try { saveSettings(input); } catch (err) { return { error: err.message }; }

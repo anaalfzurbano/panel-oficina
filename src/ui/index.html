@@ -9,13 +9,19 @@
 <body>
 <aside>
   <p class="brand">Panel de Oficina</p>
+  <input type="search" id="find" placeholder="Buscar en todo" aria-label="Buscar en todo" autocomplete="off" hidden>
   <nav>
     <button data-view="hoy">Hoy</button>
+    <button data-view="agenda" data-office hidden>Agenda</button>
     <button data-view="tareas">Tareas <span class="count" id="n-tareas"></span></button>
     <button data-view="clientes">Clientes <span class="count" id="n-clientes"></span></button>
+    <button data-view="expedientes" data-office hidden>Expedientes</button>
+    <button data-view="cobros" data-office hidden>Cobros</button>
+    <button data-view="equipo" data-office hidden>Equipo</button>
     <button data-view="ajustes">Ajustes</button>
   </nav>
   <div class="foot">
+    <div id="clock" hidden></div>
     <p id="updated" role="status"></p>
     <button id="refresh">Actualizar</button>
   </div>
@@ -32,6 +38,7 @@
   <div id="view"></div>
 </main>
 <div id="toast" role="status" popover="manual"></div>
+<script src="office.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

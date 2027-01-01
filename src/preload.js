@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('panel', {
   update: () => ipcRenderer.invoke('update'),
   appPassword: () => ipcRenderer.invoke('app-password'),
   add: (entry) => ipcRenderer.invoke('add', entry),
+  office: (action, payload) => ipcRenderer.invoke('office', { action, payload }),
   complete: (id) => ipcRenderer.invoke('complete', id),
   onState: (fn) => ipcRenderer.on('state', (_e, s) => fn(s)),
 });

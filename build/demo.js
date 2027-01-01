@@ -4,34 +4,26 @@ const path = require('path');
 const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 
 // Hace de proceso principal: mismas respuestas que el programa en modo ejemplo.
-function fakePanel(demo, version) {
-  const data = demo();
+function fakePanel(lib, version) {
+  const data = lib.demo();
   const listeners = [];
   const settings = { name: '', autostart: true, mail: { type: 'none', user: '', host: '', port: 993, web: '' }, calendar: { type: 'none' } };
-  const state = async () => ({ demo: true, ...data, mails: [...data.mails], calendars: [], errors: {}, connected: { mail: true, calendar: true, tasks: true }, canAdd: true, updatedAt: new Date().toISOString(), settings, version, newVersion: null });
+  const state = async () => structuredClone({ demo: true, ...lib.view(data), calendars: [], errors: {}, connected: { mail: true, calendar: true, tasks: true }, canAdd: true, updatedAt: new Date().toISOString(), settings, version, newVersion: null });
   const push = async () => { const s = await state(); listeners.forEach((fn) => fn(s)); };
-  const clean = (v) => String(v || '').trim();
+  const act = async (action, payload) => {
+    try { const message = lib.act(data, action, payload); await push(); return { message }; } catch (err) { return { error: err.message }; }
+  };
   window.panel = {
     state, refresh: push, onState: (fn) => listeners.push(fn),
     openMail() {}, openItem() {}, appPassword() {}, update() {},
     async save(input) {
-      settings.name = clean(input.name); settings.autostart = input.autostart;
+      settings.name = input.name.trim(); settings.autostart = input.autostart;
       await push();
       return input.mail.type === 'none' && input.calendar.type === 'none' ? { errors: {} } : { error: 'En esta demo no se conecta ninguna cuenta. Eso se hace en el programa instalado.' };
     },
-    async add(input) {
-      if (!clean(input.title)) return { error: 'Escribe qué hay que apuntar.' };
-      const id = `n${Date.now()}`;
-      if (input.kind === 'task') data.tasks.push({ id, title: clean(input.title), worker: clean(input.worker), client: clean(input.client), due: new Date(`${input.date}T00:00`).toISOString(), canComplete: true });
-      else {
-        const start = new Date(`${input.date}T${input.time}`);
-        data.events.push({ id, title: clean(input.title), location: clean(input.location), allDay: false, start: start.toISOString(), end: new Date(+start + input.minutes * 60000).toISOString() });
-        data.events.sort((a, b) => a.start.localeCompare(b.start));
-      }
-      await push();
-      return { message: 'Apuntado solo en esta demo. Con tu cuenta conectada irá a Google Calendar.' };
-    },
-    async complete(id) { data.tasks = data.tasks.filter((t) => t.id !== id); await push(); return { message: 'Tarea hecha.' }; },
+    add: (input) => act(input.kind === 'task' ? 'addTask' : 'addEvent', input),
+    office: act,
+    complete: (id) => act('moveTask', { id, status: 'Hecha' }),
   };
   // Una página web no debe recoger cuentas ni contraseñas.
   new MutationObserver(() => {
@@ -58,7 +50,7 @@ const html = `<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Demo del Panel de Oficina</title>
-<meta name="claude:search" content="Demo interactiva de un panel de oficina para Windows, con datos de ejemplo. Muestra citas, correos sin leer, tareas por trabajador y clientes con pendientes. Se pueden añadir citas y tareas, marcar tareas como hechas, buscar y ver los ajustes. Barra lateral oscura y tarjetas blancas.">
+<meta name="claude:search" content="Demo interactiva de un panel de oficina para Windows, con datos de ejemplo. Reúne agenda semanal, correos, tablero de tareas, fichas de cliente, expedientes, cobros, fichajes y carga de trabajo del equipo, con un buscador general. Se pueden añadir y cambiar cosas. Barra lateral oscura y tarjetas blancas.">
 <style>
 ${read('src/ui/style.css')}${narrow}
 </style>
@@ -67,11 +59,12 @@ ${read('src/ui/style.css')}${narrow}
 (${fakePanel})((() => {
 const module = {};
 ${read('src/sources/demo.js')}
-return module.exports.demo;
+return module.exports;
 })(), ${JSON.stringify(version)});
 </script>
 <script>
 {
+${read('src/ui/office.js')}
 ${read('src/ui/app.js')}
 }
 </script>
